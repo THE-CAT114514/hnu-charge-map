@@ -5,7 +5,16 @@ import argparse
 import base64
 import json
 import os
+import re
 from copy import deepcopy
+from qrlib import make_qr_png
+from analytics import (
+    AdminSessionAuth,
+    AnalyticsStore,
+    handle_admin_export,
+    handle_admin_stats,
+    handle_track_request,
+)
 import threading
 import time
 import urllib.error
@@ -23,11 +32,18 @@ CACHE_TTL = 60
 FORCE_COOLDOWN = 30
 TZ = timezone(timedelta(hours=8))
 STATE_FILE = Path(os.environ.get("STATE_FILE") or (ROOT / ".state" / "occupied.json"))
+ANALYTICS_DB = Path(os.environ.get("ANALYTICS_DB") or (STATE_FILE.parent / "analytics.db"))
+ANALYTICS_STORE = None
+ADMIN_SESSION = None
 STATE_LOCK = threading.Lock()
 OCCUPIED = {}
+LAST_SAMPLE = {}
 SHORT_SESSION_SECONDS = int(os.environ.get("SHORT_SESSION_SECONDS", "600"))
 ABNORMAL_WINDOW_SECONDS = int(os.environ.get("ABNORMAL_WINDOW_SECONDS", str(24 * 3600)))
 ABNORMAL_EVENT_LIMIT = int(os.environ.get("ABNORMAL_EVENT_LIMIT", "3"))
+POLL_INTERVAL_SECONDS = int(os.environ.get("POLL_INTERVAL_SECONDS", "60"))
+EXACT_MAX_GAP_SECONDS = max(300, POLL_INTERVAL_SECONDS * 3 if POLL_INTERVAL_SECONDS > 0 else 600)
+STUCK_SESSION_SECONDS = int(os.environ.get("STUCK_SESSION_SECONDS", str(24 * 3600)))
 
 DEVICES = [
     {"id": "xua10001", "code": "XUA10001", "label": "1号桩", "power": 1200, "station": "first-field"},
@@ -54,6 +70,80 @@ CACHE_LOCK = threading.Lock()
 CACHE = {"at": 0.0, "payload": None}
 FORCE_LOCK = threading.Lock()
 LAST_FORCE = 0.0
+QR_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
+QR_CACHE_LOCK = threading.Lock()
+QR_CACHE = {}
+PILE_PHOTOS_DIR = ROOT / "assets" / "pile-photos"
+PILE_PHOTO_CODES = {d["code"].upper() for d in DEVICES if d.get("station") == "first-field"}
+PILE_PHOTO_MIME = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+
+
+def find_pile_photo(code):
+    code = (code or "").strip()
+    if not QR_CODE_RE.match(code):
+        return None, None, "invalid"
+    target = code.upper()
+    if target not in PILE_PHOTO_CODES:
+        return None, None, "unsupported"
+    if not PILE_PHOTOS_DIR.is_dir():
+        return None, None, "missing"
+    try:
+        for entry in PILE_PHOTOS_DIR.iterdir():
+            if not entry.is_file():
+                continue
+            ext = entry.suffix.lower()
+            if ext in PILE_PHOTO_MIME and entry.stem.upper() == target:
+                return entry, PILE_PHOTO_MIME[ext], "ok"
+    except OSError:
+        return None, None, "missing"
+    return None, None, "missing"
+
+
+def list_pile_photos():
+    photos = {}
+    if not PILE_PHOTOS_DIR.is_dir():
+        return photos
+    try:
+        for entry in sorted(PILE_PHOTOS_DIR.iterdir(), key=lambda p: p.name.upper()):
+            if not entry.is_file():
+                continue
+            ext = entry.suffix.lower()
+            if ext not in PILE_PHOTO_MIME:
+                continue
+            code = entry.stem.upper()
+            if code not in PILE_PHOTO_CODES or code in photos:
+                continue
+            stat = entry.stat()
+            mtime = int(stat.st_mtime)
+            photos[code] = {
+                "url": f"api/pile-photo?code={code}&v={mtime}",
+                "size": stat.st_size,
+                "updatedAt": datetime.fromtimestamp(stat.st_mtime, TZ).isoformat(timespec="seconds"),
+            }
+    except OSError:
+        pass
+    return photos
+
+
+def get_qr_png(code):
+    code = (code or "").strip()
+    if not QR_CODE_RE.match(code):
+        return None
+    with QR_CACHE_LOCK:
+        cached = QR_CACHE.get(code)
+    if cached is not None:
+        return cached
+    png = make_qr_png(f"https://union.zhumanggroup.com/pile?id={code}", scale=10, border=4)
+    with QR_CACHE_LOCK:
+        if len(QR_CACHE) > 256:
+            QR_CACHE.clear()
+        QR_CACHE[code] = png
+    return png
 
 
 class ApiError(Exception):
@@ -86,6 +176,7 @@ def load_occupied():
                     record = {}
                     if value.get("since") is not None:
                         record["since"] = float(value["since"])
+                        record["exact"] = bool(value.get("exact"))
                     events = []
                     for item in value.get("events") or []:
                         try:
@@ -131,13 +222,25 @@ def annotate_durations(piles):
                     record = {"events": []}
                 record.setdefault("events", [])
                 status = int(slot.get("status", 0))
+                previous = LAST_SAMPLE.get((code, key))
                 if status != 0:
-                    record.setdefault("since", now)
+                    if record.get("since") is None:
+                        exact = (
+                            previous is not None
+                            and previous[0] == 0
+                            and now - previous[1] <= EXACT_MAX_GAP_SECONDS
+                        )
+                        record["since"] = now
+                        record["exact"] = exact
+                    else:
+                        record.setdefault("exact", False)
                 else:
                     since = record.pop("since", None)
+                    record.pop("exact", None)
                     if since is not None and now - since <= SHORT_SESSION_SECONDS:
                         record["events"].append(now)
                 record["events"] = [item for item in record["events"] if now - item <= ABNORMAL_WINDOW_SECONDS]
+                LAST_SAMPLE[(code, key)] = (status, now)
                 if record.get("since") is None and not record["events"]:
                     bucket.pop(key, None)
                 else:
@@ -152,12 +255,26 @@ def annotate_durations(piles):
             for slot in pile["slots"]:
                 record = bucket.get(str(slot["slotId"]), {})
                 events = record.get("events", []) if isinstance(record, dict) else []
-                slot["abnormal"] = len(events) >= ABNORMAL_EVENT_LIMIT
+                short_abnormal = len(events) >= ABNORMAL_EVENT_LIMIT
                 since = record.get("since") if isinstance(record, dict) else None
-                if since is None or int(slot.get("status", 0)) == 0:
+                status = int(slot.get("status", 0))
+                busy_seconds = None
+                stuck = False
+                if since is not None and status != 0:
+                    busy_seconds = max(0, int(now - since))
+                    stuck = not bool(record.get("exact")) and busy_seconds >= STUCK_SESSION_SECONDS
+                slot["abnormal"] = short_abnormal or stuck
+                if stuck:
+                    slot["abnormalReason"] = "stuck"
+                elif short_abnormal:
+                    slot["abnormalReason"] = "short_sessions"
+                else:
+                    slot.pop("abnormalReason", None)
+                if since is None or status == 0:
                     continue
                 slot["busySince"] = datetime.fromtimestamp(since, TZ).isoformat(timespec="seconds")
-                slot["busySeconds"] = max(0, int(now - since))
+                slot["busySeconds"] = busy_seconds
+                slot["busyExact"] = bool(record.get("exact"))
         save_occupied()
 
 
@@ -168,6 +285,7 @@ def strip_durations(payload):
             for slot in pile.get("slots", []):
                 slot.pop("busySince", None)
                 slot.pop("busySeconds", None)
+                slot.pop("busyExact", None)
     return data
 
 
@@ -353,6 +471,15 @@ def get_status(force=False):
     return payload
 
 
+def poll_loop(interval):
+    while True:
+        try:
+            get_status(force=True)
+        except Exception as error:
+            print("background poll failed:", error)
+        time.sleep(interval)
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
@@ -366,8 +493,147 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_unauthorized(self, clear_cookie=False):
+        body = b"Unauthorized"
+        self.send_response(401)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("WWW-Authenticate", 'Basic realm="restricted"')
+        self.send_header("Cache-Control", "no-store")
+        if clear_cookie and ADMIN_SESSION is not None:
+            self.send_header("Set-Cookie", ADMIN_SESSION.clear_cookie_header(self))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _check_protected_auth(self):
+        entry = (self.headers.get("X-Hnu-Entry") or "").strip().lower()
+        authed = (self.headers.get("X-Hnu-Authed") or "").strip().lower()
+        if entry == "guest":
+            return "guest", None
+        if authed == "basic":
+            cookie_hdr = ADMIN_SESSION.issue_cookie_header(self) if ADMIN_SESSION is not None else None
+            return "ok", cookie_hdr
+        if authed == "cookie":
+            if ADMIN_SESSION is not None and ADMIN_SESSION.verify_request(self):
+                return "ok", None
+            self._send_unauthorized(clear_cookie=True)
+            return "rejected", None
+        # Fallback for direct loopback health checks without Caddy proxy headers
+        client_ip = self.client_address[0] if getattr(self, "client_address", None) else ""
+        if client_ip in ("127.0.0.1", "::1") and not entry:
+            return "ok", None
+        self._send_unauthorized(clear_cookie=False)
+        return "rejected", None
+
+    def _serve_root_index(self, set_cookie=None):
+        index_file = ROOT / "index.html"
+        if not index_file.is_file():
+            self.send_json({"ok": False, "error": "index_missing"}, status=404)
+            return
+        html = index_file.read_text(encoding="utf-8")
+        admin_btn = (
+            '        <a class="button button--ghost button--admin" id="topAdminButton" href="/admin">\n'
+            '          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16M7 15v-4M12 15V7M17 15v-6"/></svg>\n'
+            '          数据后台\n'
+            '        </a>\n'
+        )
+        anchor = '        <button class="button button--ghost button--tip" id="topTipButton" type="button">'
+        if 'id="topAdminButton"' not in html and anchor in html:
+            html = html.replace(anchor, admin_btn + anchor, 1)
+        body = html.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Vary", "Authorization, Cookie")
+        if set_cookie:
+            self.send_header("Set-Cookie", set_cookie)
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
         parsed = urlparse(self.path)
+        if parsed.path.endswith(".py") or "/.deploy-backup" in parsed.path:
+            self.send_json({"ok": False, "error": "forbidden"}, status=403)
+            return
+        if parsed.path in ("/", "/index.html"):
+            entry = (self.headers.get("X-Hnu-Entry") or "").strip().lower()
+            if entry == "auth":
+                auth_state, set_cookie = self._check_protected_auth()
+                if auth_state == "rejected":
+                    return
+                self._serve_root_index(set_cookie=set_cookie)
+                return
+        if parsed.path in ("/admin", "/admin/", "/admin.html", "/admin/api/stats", "/admin/api/export.csv"):
+            auth_state, set_cookie = self._check_protected_auth()
+            if auth_state == "guest":
+                self.send_json({"ok": False, "error": "forbidden"}, status=403)
+                return
+            if auth_state == "rejected":
+                return
+            if parsed.path in ("/admin", "/admin/", "/admin.html"):
+                admin_file = ROOT / "admin.html"
+                if not admin_file.is_file():
+                    self.send_json({"ok": False, "error": "admin_missing"}, status=404)
+                    return
+                body = admin_file.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Vary", "Authorization, Cookie")
+                if set_cookie:
+                    self.send_header("Set-Cookie", set_cookie)
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if parsed.path == "/admin/api/stats":
+                handle_admin_stats(self, ANALYTICS_STORE, parse_qs(parsed.query))
+                return
+            if parsed.path == "/admin/api/export.csv":
+                handle_admin_export(self, ANALYTICS_STORE, parse_qs(parsed.query))
+                return
+        if parsed.path == "/api/pile-photos":
+            photos = list_pile_photos()
+            self.send_json({"ok": True, "count": len(photos), "photos": photos}, 200)
+            return
+        if parsed.path == "/api/pile-photo":
+            params = parse_qs(parsed.query)
+            code = params.get("code", [""])[0]
+            photo_path, mime, state_flag = find_pile_photo(code)
+            if state_flag == "invalid":
+                self.send_json({"ok": False, "error": "invalid_code"}, status=400)
+                return
+            if photo_path is None:
+                err = "photo_not_supported" if state_flag == "unsupported" else "photo_not_found"
+                self.send_json({"ok": False, "error": err, "code": code.upper()}, status=404)
+                return
+            try:
+                body = photo_path.read_bytes()
+            except OSError:
+                self.send_json({"ok": False, "error": "photo_read_error"}, status=500)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "public, max-age=60")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if parsed.path == "/api/qr":
+            params = parse_qs(parsed.query)
+            code = params.get("code", [""])[0]
+            png = get_qr_png(code)
+            if png is None:
+                self.send_json({"ok": False, "error": "invalid_code"}, status=400)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(png)))
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            self.wfile.write(png)
+            return
         if parsed.path == "/api/status":
             params = parse_qs(parsed.query)
             force = params.get("force", ["0"])[0] == "1"
@@ -387,6 +653,44 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_HEAD(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/api/pile-photos":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        if parsed.path == "/api/pile-photo":
+            params = parse_qs(parsed.query)
+            code = params.get("code", [""])[0]
+            photo_path, mime, state_flag = find_pile_photo(code)
+            if state_flag == "invalid":
+                self.send_response(400)
+                self.end_headers()
+                return
+            if photo_path is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(photo_path.stat().st_size))
+            self.send_header("Cache-Control", "public, max-age=60")
+            self.end_headers()
+            return
+        if parsed.path == "/api/qr":
+            params = parse_qs(parsed.query)
+            code = params.get("code", [""])[0]
+            png = get_qr_png(code)
+            if png is None:
+                self.send_response(400)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(png)))
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            return
         if parsed.path == "/api/status":
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -395,6 +699,13 @@ class Handler(SimpleHTTPRequestHandler):
             return
         super().do_HEAD()
 
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/track":
+            handle_track_request(self, ANALYTICS_STORE)
+            return
+        self.send_json({"ok": False, "error": "not_found"}, status=404)
+
     def end_headers(self):
         if self.path.startswith("/api/"):
             self.send_header("Access-Control-Allow-Origin", "*")
@@ -402,12 +713,20 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def main():
-    global OCCUPIED
+    global OCCUPIED, ANALYTICS_STORE, ADMIN_SESSION
     OCCUPIED = load_occupied()
+    ANALYTICS_STORE = AnalyticsStore(ANALYTICS_DB)
+    ADMIN_SESSION = AdminSessionAuth(ANALYTICS_DB.parent / "admin_secret.key")
     parser = argparse.ArgumentParser(description="Serve the HNU charge map and cached status API.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8791)
     args = parser.parse_args()
+
+    if POLL_INTERVAL_SECONDS > 0 and TOKEN:
+        threading.Thread(target=poll_loop, args=(POLL_INTERVAL_SECONDS,), daemon=True).start()
+        print(f"background polling every {POLL_INTERVAL_SECONDS}s")
+    elif POLL_INTERVAL_SECONDS > 0:
+        print("background polling disabled: token missing")
 
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"serving http://{args.host}:{args.port}/")

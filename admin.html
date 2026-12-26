@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0c3b32">
+  <title>访问统计后台 · 海大充电地图</title>
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/admin.css?v=20261217a">
+</head>
+<body>
+  <svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13.2 2 4.8 13.1h6.1L9.8 22l8.9-11.7h-6.2L13.2 2Z"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 6.8v5h-5"/><path d="M19.1 11.4a7.3 7.3 0 1 0 .1 3.1"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4M4 18.5v1a1.5 1.5 0 0 0 1.5 1.5h13a1.5 1.5 0 0 0 1.5-1.5v-1"/></symbol>
+    <symbol id="i-map" viewBox="0 0 24 24"><path d="M9 4 3.5 6.5v13L9 17l6 3 5.5-2.5v-13L15 7 9 4Zm0 0v13m6-10v13"/></symbol>
+    <symbol id="i-chev-l" viewBox="0 0 24 24"><path d="m14.5 6-6 6 6 6"/></symbol>
+    <symbol id="i-chev-r" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></symbol>
+    <symbol id="i-cal" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 9.5h17M8 3.2v3.2M16 3.2v3.2"/></symbol>
+  </svg>
+
+  <div class="dashboard" id="dashboard">
+    <header class="topbar">
+      <div class="topbar__inner">
+        <div class="brand">
+          <div class="brand__mark" aria-hidden="true">
+            <svg><use href="#i-bolt"></use></svg>
+          </div>
+          <div class="brand__text">
+            <h1>海大充电地图 · 数据后台</h1>
+            <p>
+              <span class="live-pill"><i class="live-dot"></i><b id="headerOnline">0</b> 人在线</span>
+              <span class="sep">·</span>
+              <span id="lastUpdated">正在加载数据…</span>
+            </p>
+          </div>
+        </div>
+
+        <div class="topbar__actions">
+          <div class="segmented" id="rangeSelector" role="group" aria-label="统计时间范围">
+            <button type="button" data-days="7">近 7 天</button>
+            <button type="button" class="is-active" data-days="14">近 14 天</button>
+            <button type="button" data-days="30">近 30 天</button>
+            <button type="button" data-days="90">近 90 天</button>
+          </div>
+
+          <button class="btn" id="refreshBtn" type="button" title="立即刷新统计">
+            <svg><use href="#i-refresh"></use></svg>
+            <span>刷新</span>
+          </button>
+          <a class="btn" id="exportBtn" href="/admin/api/export.csv?days=14" title="导出每日统计 CSV">
+            <svg><use href="#i-download"></use></svg>
+            <span>导出 CSV</span>
+          </a>
+          <a class="btn btn--primary" href="/">
+            <svg><use href="#i-map"></use></svg>
+            <span>前台地图</span>
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- 核心 KPI 卡片 -->
+      <section class="kpi-grid" aria-label="核心指标">
+        <article class="kpi-card kpi-card--hero">
+          <div class="kpi-card__head">
+            <span class="kpi-label">今日访问人数 (UV)</span>
+            <span class="delta" id="deltaUv">--</span>
+          </div>
+          <div class="kpi-value" id="kpiTodayUv">0</div>
+          <div class="kpi-sub">昨日 <b id="kpiYesterdayUv">0</b> 人 · 累计 <b id="kpiTotalUv">0</b> 人</div>
+        </article>
+
+        <article class="kpi-card">
+          <div class="kpi-card__head">
+            <span class="kpi-label">今日页面浏览 (PV)</span>
+            <span class="delta" id="deltaPv">--</span>
+          </div>
+          <div class="kpi-value" id="kpiTodayPv">0</div>
+          <div class="kpi-sub">昨日 <b id="kpiYesterdayPv">0</b> 次 · 累计 <b id="kpiTotalPv">0</b> 次</div>
+        </article>
+
+        <article class="kpi-card">
+          <div class="kpi-card__head">
+            <span class="kpi-label">今日功能交互</span>
+            <span class="delta" id="deltaInteractions">--</span>
+          </div>
+          <div class="kpi-value" id="kpiTodayInteractions">0</div>
+          <div class="kpi-sub">看桩 / 扫码 / 位置图 / 切换点位等操作</div>
+        </article>
+
+        <article class="kpi-card">
+          <div class="kpi-card__head">
+            <span class="kpi-label">当前 5 分钟活跃</span>
+            <span class="live-badge">实时</span>
+          </div>
+          <div class="kpi-value" id="kpiOnlineNow">0</div>
+          <div class="kpi-sub">平均停留 <b id="kpiAvgDuration">0秒</b>（<span id="kpiRangeLabel">近 14 天</span>）</div>
+        </article>
+      </section>
+
+      <!-- 每日访问与使用趋势 + 任意日期快速切换 -->
+      <section class="panel panel--chart">
+        <div class="panel__head">
+          <div>
+            <h2>每日访问与使用趋势</h2>
+            <p class="panel__sub" id="trendSummary">区间累计独立访客 0 人 · 浏览 0 次 · 交互 0 次</p>
+          </div>
+          <div class="series-toggles" id="seriesToggles">
+            <button type="button" class="series-chip is-on" data-series="uv">
+              <i class="swatch swatch--green"></i>访问人数 (UV)
+            </button>
+            <button type="button" class="series-chip is-on" data-series="pv">
+              <i class="swatch swatch--blue"></i>浏览量 (PV)
+            </button>
+            <button type="button" class="series-chip is-on" data-series="interactions">
+              <i class="swatch swatch--amber"></i>功能交互
+            </button>
+          </div>
+        </div>
+
+        <!-- 任意单日选择器 & 即时数据条 -->
+        <div class="day-inspector" aria-label="选择近期任意一天查看访问数">
+          <div class="day-picker">
+            <button type="button" class="icon-step" id="prevDayBtn" aria-label="前一天" title="查看前一天">
+              <svg><use href="#i-chev-l"></use></svg>
+            </button>
+            <label class="day-select-wrap">
+              <svg class="day-select-icon"><use href="#i-cal"></use></svg>
+              <select id="daySelect" aria-label="选择近期日期"></select>
+            </label>
+            <button type="button" class="icon-step" id="nextDayBtn" aria-label="后一天" title="查看后一天">
+              <svg><use href="#i-chev-r"></use></svg>
+            </button>
+            <button type="button" class="day-today-btn" id="jumpTodayBtn" hidden>回今日</button>
+          </div>
+          <div class="day-metrics" id="selectedDayBar">
+            <div class="day-metric">
+              <span class="day-metric__k"><i class="swatch swatch--green"></i>访问人数</span>
+              <b class="day-metric__v" id="selDayUv">0 人</b>
+            </div>
+            <div class="day-metric">
+              <span class="day-metric__k"><i class="swatch swatch--blue"></i>页面浏览</span>
+              <b class="day-metric__v" id="selDayPv">0 次</b>
+            </div>
+            <div class="day-metric">
+              <span class="day-metric__k"><i class="swatch swatch--amber"></i>功能交互</span>
+              <b class="day-metric__v" id="selDayInter">0 次</b>
+            </div>
+            <div class="day-metric day-metric--delta">
+              <span class="day-metric__k">较前一日</span>
+              <span class="delta delta--flat" id="selDayDelta">--</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="chart-wrap" id="dailyChartWrap">
+          <div class="chart-tooltip" id="dailyTooltip" hidden></div>
+          <svg class="chart-svg" id="dailyChart" role="img" aria-label="每日访问趋势折线图"></svg>
+        </div>
+        <p class="chart-hint">点击或滑动图表中的任意日期，或在下方日历中点选，即可联动查看当日访问人数与分时分布</p>
+      </section>
+
+      <!-- 每日访问日历热力表 -->
+      <section class="panel panel--calendar">
+        <div class="panel__head">
+          <div>
+            <h2>每日访问日历</h2>
+            <p class="panel__sub">每日访问人数直接标在格内，人数越多颜色越深；点击任意日期查看当日明细</p>
+          </div>
+          <div class="cal-controls">
+            <div class="segmented segmented--sm" id="calMetricMode" role="group" aria-label="日历热度指标">
+              <button type="button" class="is-active" data-metric="uv">访问人数</button>
+              <button type="button" data-metric="pv">浏览量</button>
+            </div>
+            <div class="cal-month-nav">
+              <button type="button" class="icon-step" id="calPrevMonth" aria-label="上个月" title="上个月">
+                <svg><use href="#i-chev-l"></use></svg>
+              </button>
+              <span class="cal-month-title" id="calMonthTitle">2026 年 12 月</span>
+              <button type="button" class="icon-step" id="calNextMonth" aria-label="下个月" title="下个月">
+                <svg><use href="#i-chev-r"></use></svg>
+              </button>
+            </div>
+            <button type="button" class="day-today-btn" id="calTodayBtn" hidden>本月</button>
+          </div>
+        </div>
+
+        <div class="calendar-layout">
+          <div class="calendar-board">
+            <div class="cal-weekdays" aria-hidden="true">
+              <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
+            </div>
+            <div class="cal-grid" id="calendarGrid" role="grid" aria-label="每日访问日历热力图"></div>
+            <div class="cal-footer">
+              <div class="cal-legend" aria-label="访问量颜色深浅图例">
+                <span>少</span>
+                <i class="cal-swatch cal-lv-0" title="0"></i>
+                <i class="cal-swatch cal-lv-1" title="较少"></i>
+                <i class="cal-swatch cal-lv-2" title="适中"></i>
+                <i class="cal-swatch cal-lv-3" title="较多"></i>
+                <i class="cal-swatch cal-lv-4" title="活跃"></i>
+                <i class="cal-swatch cal-lv-5" title="高峰"></i>
+                <span>多</span>
+              </div>
+              <div class="cal-month-summary" id="calMonthSummary">本月统计加载中…</div>
+            </div>
+          </div>
+
+          <aside class="cal-detail" id="calDetailCard" aria-live="polite">
+            <div class="cal-detail__head">
+              <div>
+                <div class="cal-detail__date" id="calDetailDate">—</div>
+                <div class="cal-detail__weekday" id="calDetailWeekday">—</div>
+              </div>
+              <span class="cal-detail__badge" id="calDetailBadge">已选日期</span>
+            </div>
+
+            <div class="cal-detail__hero">
+              <span class="cal-detail__hero-label">当日访问人数 (UV)</span>
+              <div class="cal-detail__hero-row">
+                <strong id="calDetailUv">0</strong>
+                <span class="cal-detail__unit">人</span>
+                <span class="delta delta--flat" id="calDetailDelta">--</span>
+              </div>
+              <div class="cal-detail__meter">
+                <div class="cal-detail__meter-fill" id="calDetailMeterFill" style="width:0%"></div>
+              </div>
+              <div class="cal-detail__meter-note" id="calDetailRankNote">占近期峰值 0%</div>
+            </div>
+
+            <div class="cal-detail__grid">
+              <div class="cal-stat-box">
+                <span>页面浏览 (PV)</span>
+                <b id="calDetailPv">0 次</b>
+              </div>
+              <div class="cal-stat-box">
+                <span>功能交互</span>
+                <b id="calDetailInter">0 次</b>
+              </div>
+              <div class="cal-stat-box">
+                <span>高峰时段</span>
+                <b id="calDetailPeakHour">—</b>
+              </div>
+              <div class="cal-stat-box">
+                <span>人均浏览</span>
+                <b id="calDetailPvPerUv">—</b>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- 24小时分时 + 功能交互分布 -->
+      <section class="two-col">
+        <article class="panel">
+          <div class="panel__head">
+            <div>
+              <h2>24 小时活跃分布</h2>
+              <p class="panel__sub" id="hourlySub">查看校内每天几点查充电桩的人最多（北京时间）</p>
+            </div>
+            <div class="segmented segmented--sm" id="hourlyMode">
+              <button type="button" class="is-active" data-mode="selected" id="hourlySelectedBtn">今日</button>
+              <button type="button" data-mode="range">区间汇总</button>
+            </div>
+          </div>
+          <div class="chart-wrap chart-wrap--sm" id="hourlyChartWrap">
+            <div class="chart-tooltip" id="hourlyTooltip" hidden></div>
+            <svg class="chart-svg" id="hourlyChart" role="img" aria-label="24小时访问柱状图"></svg>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel__head">
+            <div>
+              <h2>功能使用分布</h2>
+              <p class="panel__sub">统计区间内用户最常使用的功能</p>
+            </div>
+          </div>
+          <div class="bar-list" id="eventBreakdown"></div>
+        </article>
+      </section>
+
+      <!-- 热门桩位 + 点位排行 + 终端入口 -->
+      <section class="three-col">
+        <article class="panel">
+          <div class="panel__head">
+            <div>
+              <h2>热门查看充电桩</h2>
+              <p class="panel__sub">含桩位点击、扫码弹窗与位置图查看</p>
+            </div>
+          </div>
+          <div class="bar-list" id="topPiles"></div>
+        </article>
+
+        <article class="panel">
+          <div class="panel__head">
+            <div>
+              <h2>点位切换排行</h2>
+              <p class="panel__sub">各区域点位被切换查看的次数</p>
+            </div>
+          </div>
+          <div class="bar-list" id="topStations"></div>
+        </article>
+
+        <article class="panel">
+          <div class="panel__head">
+            <div>
+              <h2>访问终端与入口</h2>
+              <p class="panel__sub">按独立访客统计设备、浏览器与入口</p>
+            </div>
+          </div>
+          <div class="device-block" id="deviceStats"></div>
+          <div class="sub-divider"></div>
+          <h3 class="mini-title">访问入口（访客 vs 内部）</h3>
+          <div class="compact-list" id="entryStats"></div>
+          <div class="sub-divider"></div>
+          <h3 class="mini-title">常用浏览器 / 客户端</h3>
+          <div class="compact-list" id="browserStats"></div>
+        </article>
+      </section>
+
+      <!-- 最近动态 -->
+      <section class="panel">
+        <div class="panel__head">
+          <div>
+            <h2>最近访问与操作记录</h2>
+            <p class="panel__sub">实时展示最近 25 条有效访问与功能交互</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="log-table">
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>行为类型</th>
+                <th>对象 / 内容</th>
+                <th>入口</th>
+                <th>终端</th>
+                <th>系统 / 浏览器</th>
+              </tr>
+            </thead>
+            <tbody id="recentEventsBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/assets/admin.js?v=20261217a"></script>
+</body>
+</html>

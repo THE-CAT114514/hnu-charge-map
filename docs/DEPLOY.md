@@ -344,3 +344,13 @@ journalctl -u hnu-charge-map -n 100 --no-pager
 - 主站加 Basic Auth；分享给同学用 `/guest/`，避免把管理入口公开
 - 域名对外提供服务前完成 ICP 备案；底图和接口的使用遵守各自平台条款
 - 本项目与街电、海南大学无隶属关系，数据版权归原平台所有
+
+## 访问统计后台、二维码与位置参考图
+
+最新版本在原有功能基础上新增了以下模块（均为 Python 标准库零依赖）：
+
+- **访问统计后台（`/admin`）**：数据保存在 `ANALYTICS_DB`（默认与 `STATE_FILE` 同目录的 `analytics.db`）。`server.py` 启动时会自动在同目录生成 `admin_secret.key`（权限 `600`），配合 `deploy/Caddyfile.domain` 中的 `X-Hnu-Entry` / `X-Hnu-Authed` 请求头，主站 Basic Auth 登录后会签发 30 天有效的 `HttpOnly` Cookie（`hnu_admin_sess`），顶栏自动注入「数据后台」入口，跳转 `/admin` 免二次认证；`/guest/` 会强制拦截 `/admin*` 返回 `403`。
+- **充电二维码（`/api/qr?code=...`）**：由 `qrlib.py` 本地实时生成并缓存 PNG，不依赖外部二维码接口。
+- **位置参考图（`/api/pile-photo?code=...`、`assets/pile-photos/`）**：将照片以 `<桩编码>.jpg/.png/.webp` 放入 `assets/pile-photos/` 即可生效（无需重启），仓库默认通过 `.gitignore` 排除真实照片。
+- **未验证长时占用异常（`stuck`）**：可通过环境变量 `STUCK_SESSION_SECONDS` 调整阈值（默认 `86400`，即 24 小时）。
+- **静态资源防缓存提示**：更新前端 JS/CSS 后，请同步递增 `index.html` 与 `admin.html` 中的 `?v=...` 参数。

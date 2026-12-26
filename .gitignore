@@ -6,10 +6,20 @@ __pycache__/
 # 本地配置与凭证
 .env
 .env.*
+admin_secret.key
 
 # 底图瓦片缓存：版权原因不入库，见 tiles/README.md
 tiles/*
 !tiles/README.md
 
-# 充电占用计时状态（本地开发）
+# 充电桩实拍参考图：避免公开真实桩位照片
+assets/pile-photos/*
+!assets/pile-photos/README.txt
+
+# 运行态数据（占用计时与访问统计库）
 .state/
+*.db
+*.db-wal
+*.db-shm
+.deploy-backup-*/
+*.bak.*

@@ -7,18 +7,44 @@ charge.example.com {
         Referrer-Policy "no-referrer"
     }
 
+    redir /guest /guest/ 308
+
     handle_path /guest/* {
-        reverse_proxy 127.0.0.1:8791
+        @guestAdmin path /admin /admin/* /admin.html
+        respond @guestAdmin "Forbidden" 403
+        reverse_proxy 127.0.0.1:8791 {
+            header_up X-Hnu-Entry "guest"
+        }
     }
 
-    handle /guest {
-        redir /guest/ 308
+    @hasSessionCookie {
+        path / /index.html /admin /admin/ /admin.html /admin/api/*
+        header Cookie *hnu_admin_sess=*
+    }
+    handle @hasSessionCookie {
+        header {
+            Cache-Control "no-store"
+            Vary "Authorization, Cookie"
+        }
+        reverse_proxy 127.0.0.1:8791 {
+            header_up X-Hnu-Entry "auth"
+            header_up X-Hnu-Authed "cookie"
+        }
     }
 
     handle {
-        basicauth {
+        @protected not path /assets/* /vendor/* /tiles/* /api/* /favicon.ico /robots.txt /apple-touch-icon.png /apple-touch-icon-precomposed.png
+        basicauth @protected {
             hnu REPLACE_WITH_BCRYPT_HASH
         }
-        reverse_proxy 127.0.0.1:8791
+        @noStore path / /index.html /admin /admin/ /admin.html /admin/api/*
+        header @noStore {
+            Cache-Control "no-store"
+            Vary "Authorization, Cookie"
+        }
+        reverse_proxy 127.0.0.1:8791 {
+            header_up X-Hnu-Entry "auth"
+            header_up X-Hnu-Authed "basic"
+        }
     }
 }
